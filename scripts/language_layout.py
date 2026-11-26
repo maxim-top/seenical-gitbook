@@ -64,22 +64,33 @@ def rewrite_css(text, rewrite):
 class HtmlLinks(HTMLParser):
     """Rewrite actual tag attributes while preserving script and HTML source text."""
 
-    def __init__(self, text, rewrite):
+    def __init__(self, text, rewrite, page_path=None):
         super().__init__(convert_charrefs=False)
         self.text = text
         self.rewrite = rewrite
+        self.page_path = page_path
         self.line_offsets = [0] + [match.end() for match in re.finditer('\n', text)]
         self.edits = []
 
     def handle_starttag(self, tag, attrs):
         original = self.get_starttag_text()
-        canonical = tag == 'link' and dict(attrs).get('rel') == 'canonical'
+        attributes = dict(attrs)
+        canonical = tag == 'link' and attributes.get('rel') == 'canonical'
+        site_path = attributes.get('data-seenical-site-path')
+        site_href = None
+        if self.page_path and tag == 'a' and site_path in ('/', '/sitemap.xml'):
+            # GitBook has already resolved these footer links against the language directory.
+            site_href = posixpath.relpath(site_path.lstrip('/') or '.', posixpath.dirname(self.page_path) or '.')
+            if site_path == '/':
+                site_href += '/'
 
         def replace(match):
             key = match['key'].lower()
             group = match.lastgroup
             url = match[group]
-            if key == 'style':
+            if key == 'href' and site_href is not None:
+                new_value = site_href
+            elif key == 'style':
                 new_value = rewrite_css(url, self.rewrite)
             elif key in URL_ATTRIBUTES and not (canonical and key == 'href'):
                 new_value = self.rewrite(url)
@@ -164,7 +175,7 @@ def finalize(source, destination, default, site_url, sitemap_url=None, layout=No
         dst.parent.mkdir(parents=True, exist_ok=True)
         rewrite = lambda url: rewrite_url(url, old, new, root_language, site_url, preview=preview)
         if src.suffix == '.html':
-            page = HtmlLinks(src.read_text(), rewrite).render()
+            page = HtmlLinks(src.read_text(), rewrite, new if layout else None).render()
             if layout:
                 canonical_path = default + '/' if new == 'index.html' else new
                 if canonical_path.endswith('/index.html'):

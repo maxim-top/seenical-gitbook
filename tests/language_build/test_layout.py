@@ -69,6 +69,27 @@ class LanguageLayoutTest(unittest.TestCase):
         rewrite = lambda url: rewrite_url(url, 'zh-hans/index.html', 'index.html', 'zh-hans', 'https://fixture.invalid/')
         self.assertEqual(expected, HtmlLinks(source, rewrite).render())
 
+    def test_site_footer_links_resolve_from_the_site_root(self):
+        source = (
+            '<a data-seenical-site-path="/" href=".">Home</a>'
+            '<a href="sitemap.xml" data-seenical-site-path="/sitemap.xml">Sitemap</a>'
+            '<a href="https://company.invalid/en/?ref=docs#products">Official Website</a>'
+            '<a href="guide.html">Article</a>'
+        )
+        old = 'en/index.html'
+        site_url = 'https://fixture.invalid'
+        for page, root, sitemap, article in (
+                ('index.html', './', 'sitemap.xml', 'en/guide.html'),
+                ('en/index.html', '../', '../sitemap.xml', 'guide.html'),
+                ('en/guides/setup.html', '../../', '../../sitemap.xml', '../guide.html')):
+            with self.subTest(page=page):
+                rewrite = lambda url: rewrite_url(url, old, page, '', site_url, preview=True)
+                output = HtmlLinks(source, rewrite, page).render()
+                expected = source.replace('href="."', f'href="{root}"')
+                expected = expected.replace('href="sitemap.xml"', f'href="{sitemap}"')
+                expected = expected.replace('href="guide.html"', f'href="{article}"')
+                self.assertEqual(expected, output)
+
     def test_failed_rebuild_preserves_previous_managed_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
