@@ -90,6 +90,125 @@ class LanguageLayoutTest(unittest.TestCase):
                 expected = expected.replace('href="guide.html"', f'href="{article}"')
                 self.assertEqual(expected, output)
 
+    def test_root_language_keeps_article_paths_when_homepage_changes(self):
+        site = 'https://fixture.invalid/'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            (source / 'en').mkdir()
+            (source / 'en/index.html').write_text('<head></head><h1>English homepage</h1><a href="./">English home</a>')
+            (source / 'zh-hans/index.html').write_text('<head></head><h1>Chinese homepage</h1>')
+            (source / 'zh-hans/guide.html').write_text('<head></head><a href="./">Chinese home</a>')
+            (source / 'en/guide.html').write_text('<head></head>English article')
+            entries = ['zh-hans/', 'zh-hans/guide.html', 'en/', 'en/guide.html']
+            (source / 'sitemap.xml').write_text('<urlset>' + ''.join(
+                f'<url><loc>{site}{path}</loc></url>' for path in entries) + '</urlset>')
+            layout = {'legacy_root_language': 'zh-hans'}
+            for index, default in enumerate(('zh-hans', 'en', 'zh-hans')):
+                with self.subTest(default=default):
+                    output = root / str(index)
+                    finalize(source, output, default, site, layout=layout)
+                    self.assertTrue((output / 'en/guide.html').is_file())
+                    self.assertFalse((output / 'zh-hans/guide.html').exists())
+                    root_home = (output / 'index.html').read_text()
+                    primary_article = (output / 'guide.html').read_text()
+                    sitemap = (output / 'sitemap.xml').read_text()
+                    self.assertIn(f'<loc>{site}guide.html</loc>', sitemap)
+                    self.assertIn(f'<loc>{site}en/guide.html</loc>', sitemap)
+                    if default == 'zh-hans':
+                        self.assertIn('Chinese homepage', root_home)
+                        self.assertIn(f'rel="canonical" href="{site}"', root_home)
+                        self.assertIn(f'<loc>{site}</loc>', sitemap)
+                        self.assertIn('href="./"', primary_article)
+                    else:
+                        self.assertIn('English homepage', root_home)
+                        self.assertIn('href="./"', root_home)
+                        self.assertIn('href="zh-hans/"', primary_article)
+                        self.assertIn(f'<loc>{site}zh-hans/</loc>', sitemap)
+
+    def test_switching_default_language_moves_articles_navigation_and_sitemap_to_root(self):
+        site = 'https://fixture.invalid/'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            pages = []
+            for language in ('zh-hans', 'en'):
+                articles = source / language / 'articles'
+                articles.mkdir(parents=True)
+                (articles / 'guide.html').write_text(f'<head></head><p>{language} guide</p><a href="../">Home</a>')
+                (articles / 'logo.png').write_text(f'{language} logo')
+                (articles.parent / 'index.html').write_text(
+                    f'<head></head><h1>{language}</h1><a href="articles/guide.html">Guide</a>')
+                pages.extend([f'{language}/', f'{language}/articles/guide.html'])
+            (source / 'sitemap.xml').write_text('<urlset>' + ''.join(
+                f'<url><loc>{site}{page}</loc></url>' for page in pages) + '</urlset>')
+
+            for index, (default, other) in enumerate((('zh-hans', 'en'), ('en', 'zh-hans'), ('zh-hans', 'en'))):
+                with self.subTest(default=default):
+                    output = root / str(index)
+                    finalize(source, output, default, site, layout={'legacy_root_language': default})
+                    home = (output / 'index.html').read_text()
+                    root_guide = (output / 'articles/guide.html').read_text()
+                    other_guide = (output / other / 'articles/guide.html').read_text()
+                    self.assertIn(f'<h1>{default}</h1>', home)
+                    self.assertIn('href="articles/guide.html"', home)
+                    self.assertIn(f'<p>{default} guide</p>', root_guide)
+                    self.assertIn(f'<p>{other} guide</p>', other_guide)
+                    self.assertIn(f'href="{site}articles/guide.html"', root_guide)
+                    self.assertIn(f'href="{site}{other}/articles/guide.html"', other_guide)
+                    self.assertFalse((output / default / 'articles/guide.html').exists())
+                    self.assertEqual(f'{default} logo', (output / 'articles/logo.png').read_text())
+                    self.assertEqual(f'{other} logo', (output / other / 'articles/logo.png').read_text())
+                    sitemap = (output / 'sitemap.xml').read_text()
+                    self.assertIn(f'<loc>{site}articles/guide.html</loc>', sitemap)
+                    self.assertIn(f'<loc>{site}{other}/articles/guide.html</loc>', sitemap)
+
+    def test_stock_logo_uses_the_page_languages_own_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            for code in ('zh-hans', 'en'):
+                assets = source / code / 'assets'
+                assets.mkdir(parents=True)
+                (assets / 'logo.png').write_text(code)
+                pages = source / code / 'articles'
+                pages.mkdir()
+                html = ('<a class="book-logo-root" href="/"><div class="book-logo"><img src="/assets/logo.png"></div></a>'
+                        '<a href="/assets/logo.png">Download the site logo</a><img src="/assets/logo.png">'
+                        '<img src="https://external.invalid/assets/logo.png">')
+                (pages / 'guide.html').write_text(html)
+                (source / code / 'index.html').write_text(html)
+            for default, other in (('en', 'zh-hans'), ('zh-hans', 'en')):
+                output = root / default
+                finalize(source, output, default, 'https://fixture.invalid/', layout={
+                    'legacy_root_language': default, 'languages': {'zh-hans': {}, 'en': {}}})
+                for prefix, code in (('', default), (other + '/', other)):
+                    self.assertEqual(code, (output / prefix / 'assets/logo.png').read_text())
+                    for file, ref in (('index.html', 'assets/logo.png'), ('articles/guide.html', '../assets/logo.png')):
+                        html = (output / prefix / file).read_text()
+                        self.assertIn(f'<div class="book-logo"><img src="{ref}">', html)
+                        self.assertIn('<a href="/assets/logo.png">Download the site logo</a>', html)
+                        self.assertIn('</a><img src="/assets/logo.png">', html)
+                        self.assertIn('src="https://external.invalid/assets/logo.png"', html)
+
+    def test_root_language_alias_does_not_replace_a_directory_homepage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            destination = root / '.build/_book'
+            site = 'https://fixture.invalid/'
+            layout = {'legacy_root_language': 'zh-hans'}
+            publish_build(source, destination, 'zh-hans', site, None, layout)
+            before = (destination / 'zh-hans/index.html').read_text()
+            conflict = source / 'zh-hans/zh-hans/index.html'
+            conflict.parent.mkdir()
+            conflict.write_text('<h1>Article directory homepage</h1>')
+
+            with self.assertRaisesRegex(ValueError, 'homepage path already occupied: zh-hans/index.html'):
+                publish_build(source, destination, 'zh-hans', site, None, layout)
+            self.assertEqual(before, (destination / 'zh-hans/index.html').read_text())
+            self.assertIn('Article directory homepage', conflict.read_text())
+
     def test_failed_rebuild_preserves_previous_managed_output(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

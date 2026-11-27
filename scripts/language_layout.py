@@ -26,7 +26,7 @@ def mapped(path, default):
     return path
 
 
-def rewrite_url(url, old_file, new_file, default, site_url, *, preview=False):
+def rewrite_url(url, old_file, new_file, default, site_url, *, preview=False, keep_language_home=False, home_at_root=''):
     parsed = urlsplit(url)
     if parsed.scheme not in ('', 'http', 'https') or (not parsed.path and not (preview and parsed.netloc)):
         return url
@@ -43,7 +43,13 @@ def rewrite_url(url, old_file, new_file, default, site_url, *, preview=False):
         old_target = path[len(base):].lstrip('/')
     else:
         old_target = posixpath.normpath(posixpath.join(posixpath.dirname(old_file), path))
-    target = mapped(old_target, default)
+    home_target = old_target.rstrip('/')
+    if home_at_root and home_target in (home_at_root, f'{home_at_root}/index.html'):
+        target = ''
+    elif keep_language_home and home_target in (default, f'{default}/index.html'):
+        target = old_target
+    else:
+        target = mapped(old_target, default)
     if absolute:
         new_path = base + '/' + target
     else:
@@ -64,17 +70,21 @@ def rewrite_css(text, rewrite):
 class HtmlLinks(HTMLParser):
     """Rewrite actual tag attributes while preserving script and HTML source text."""
 
-    def __init__(self, text, rewrite, page_path=None):
+    def __init__(self, text, rewrite, page_path=None, *, logo=None):
         super().__init__(convert_charrefs=False)
         self.text = text
         self.rewrite = rewrite
         self.page_path = page_path
+        self.logo = logo
+        self.in_book_logo = False
         self.line_offsets = [0] + [match.end() for match in re.finditer('\n', text)]
         self.edits = []
 
     def handle_starttag(self, tag, attrs):
         original = self.get_starttag_text()
         attributes = dict(attrs)
+        if tag == 'a':
+            self.in_book_logo = 'book-logo-root' in (attributes.get('class') or '').split()
         canonical = tag == 'link' and attributes.get('rel') == 'canonical'
         site_path = attributes.get('data-seenical-site-path')
         site_href = None
@@ -90,6 +100,8 @@ class HtmlLinks(HTMLParser):
             url = match[group]
             if key == 'href' and site_href is not None:
                 new_value = site_href
+            elif key == 'src' and tag == 'img' and self.in_book_logo and self.logo and url == '/assets/logo.png':
+                new_value = self.rewrite(self.logo)
             elif key == 'style':
                 new_value = rewrite_css(url, self.rewrite)
             elif key in URL_ATTRIBUTES and not (canonical and key == 'href'):
@@ -104,6 +116,10 @@ class HtmlLinks(HTMLParser):
             line, column = self.getpos()
             start = self.line_offsets[line - 1] + column
             self.edits.append((start, start + len(original), updated))
+
+    def handle_endtag(self, tag):
+        if tag == 'a':
+            self.in_book_logo = False
 
     def render(self):
         self.feed(self.text)
@@ -132,7 +148,7 @@ def finalize(source, destination, default, site_url, sitemap_url=None, layout=No
     if destination.exists():
         raise ValueError('output must be a new directory; do not overwrite existing artifacts')
     root_language = layout.get('legacy_root_language', '') if layout else default
-    languages = layout['languages'] if layout else {}
+    keep_language_home = bool(layout and root_language and default != root_language)
     # A language namespace cannot absorb existing default-language content.
     for sibling in source.iterdir():
         if root_language and sibling.is_dir() and sibling.name != root_language and (sibling / 'index.html').is_file():
@@ -164,33 +180,47 @@ def finalize(source, destination, default, site_url, sitemap_url=None, layout=No
     if layout:
         files['index.html'] = default + '/index.html'
         if root_language:
-            files[root_language + '/index.html'] = root_language + '/index.html'
+            alias = root_language + '/index.html'
+            if alias in files:
+                raise ValueError('language homepage path already occupied: ' + alias)
+            files[alias] = alias
     for new in files:
         for parent in Path(new).parents:
             if parent.as_posix() in files:
                 raise ValueError('file/directory collision: ' + new)
     destination.mkdir(parents=True)
+    logos = {code: f'{code}/assets/logo.png' for code in (layout or {}).get('languages', {})
+             if (source / code / 'assets/logo.png').is_file()}
     for new, old in files.items():
         src, dst = source / old, destination / new
         dst.parent.mkdir(parents=True, exist_ok=True)
-        rewrite = lambda url: rewrite_url(url, old, new, root_language, site_url, preview=preview)
+        alias_home = bool(root_language and new == f'{root_language}/index.html')
+        logo_path = logos.get(old.split('/', 1)[0])
+        logo = posixpath.relpath(logo_path, posixpath.dirname(old) or '.') if logo_path else None
+
+        def rewrite(url):
+            return rewrite_url(url, old, new, root_language, site_url, preview=preview,
+                               keep_language_home=keep_language_home or alias_home,
+                               home_at_root=default if root_language and new == 'index.html' else '')
+
         if src.suffix == '.html':
-            page = HtmlLinks(src.read_text(), rewrite, new if layout else None).render()
+            page = HtmlLinks(src.read_text(), rewrite, new if layout else None, logo=logo).render()
             if layout:
                 canonical_path = default + '/' if new == 'index.html' else new
-                if canonical_path.endswith('/index.html'):
+                if root_language == default and new in ('index.html', f'{root_language}/index.html'):
+                    canonical_path = ''
+                elif canonical_path.endswith('/index.html'):
                     canonical_path = canonical_path[:-len('index.html')]
-                page = add_language_navigation(page, new, canonical_path, languages, site_url)
+                page = set_canonical_url(page, canonical_path, site_url)
             dst.write_text(page)
         elif src.suffix == '.css':
             dst.write_text(rewrite_css(src.read_text(), rewrite))
         elif src.name == 'sitemap.xml':
             def rewrite_location(match):
                 url = match[2]
-                # The old language homepage also gets a stable switcher URL.
-                if layout and root_language and url.rstrip('/').endswith('/' + root_language):
-                    return match[0]
-                return match[1] + rewrite_url(url, old, new, root_language, sitemap_url or site_url) + match[3]
+                rewritten = rewrite_url(url, old, new, root_language, sitemap_url or site_url,
+                                        keep_language_home=keep_language_home)
+                return match[1] + rewritten + match[3]
 
             dst.write_text(LOC.sub(rewrite_location, src.read_text()))
         else:
@@ -202,34 +232,12 @@ def finalize(source, destination, default, site_url, sitemap_url=None, layout=No
     return files
 
 
-def add_language_navigation(page, path, canonical_path, languages, site_url):
+def set_canonical_url(page, canonical_path, site_url):
     canonical = html.escape(site_url.rstrip('/') + '/' + quote(canonical_path), quote=True)
     page = re.sub(r'<link\b(?=[^>]*\brel=["\']canonical["\'])[^>]*>', '', page, flags=re.I)
     if site_url:
         page = page.replace('</head>', f'<link rel="canonical" href="{canonical}">\n</head>', 1)
-    if len(languages) < 2:
-        return page
-    # Carry a restricted site's query credential to its own language links.
-    # URLs in the source, canonical and sitemap remain credential-free.
-    directory = posixpath.dirname(path) or '.'
-    names = {'zh-hans': '简体中文', 'en': 'English'}
-    links = []
-    for code in languages:
-        target = posixpath.relpath(code, directory)
-        links.append(f'<a href="{target}/" lang="{code}">{names[code]}</a>')
-    navigation = ('<nav class="seenical-languages" aria-label="Languages" '
-                  'style="position:fixed;right:12px;bottom:12px;z-index:100;background:white;'
-                  'padding:8px;border:1px solid #ddd;border-radius:6px">'
-                  + ' · '.join(links) + '</nav>'
-                  '<script>(function () {'
-                  'var token = new URLSearchParams(location.search).get("cdn_token");'
-                  'if (!token) return;'
-                  'document.querySelectorAll(".seenical-languages a").forEach(function (link) {'
-                  'var url = new URL(link.href);'
-                  'if (url.origin !== location.origin) return;'
-                  'url.searchParams.set("cdn_token", token); link.href = url.href;'
-                  '});})();</script>')
-    return page.replace('</body>', navigation + '</body>', 1)
+    return page
 
 
 def publish_build(source, destination, default, site_url, sitemap_url, layout=None, *, preview=False):

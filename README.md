@@ -1,9 +1,13 @@
 # Seenical GitBook
 
-Seenical uses this template for hosted documentation sites. Each language has its own homepage, navigation, articles and assets. The default language controls the homepage served at `/`.
+Seenical GitBook 是知见 Seenical 的网站模板，用于发布产品文档、使用指南和常见问答。
 
-Run `make build` with Node.js 10.24.1, GitBook CLI 2.3.2, GitBook 3.2.3, Python 3 and Make. The public site is built in `.build/_book`. Use `make package` to package that directory as `book.tar.gz` for deployment.
+## 快速开始
 
-New sites publish each language under its own prefix. On an upgraded site, `legacy_root_language` in `site-layout.json` retains the original language's existing article and asset paths. Change `default_language` to switch the root homepage. Keep the language entries in `site-layout.json` and `LANGS.md` in sync.
+登录 [知见 Seenical](https://seenical.ai)，选择产品，在「站点」中创建托管网站。将写作计划关联到站点，生成并发布文章。
 
-For an upgrade PR, review the `seenical-site-preview` workflow artifact before merging. Extract it and serve the `_book` directory over HTTP to check the homepage and old links. The production workflow packages the merged revision.
+## 本地构建
+
+使用 Node.js 10.24.1、GitBook CLI 2.3.2 和 Python 3，运行 `make build`。构建结果在 `.build/_book`，运行 `make package` 可生成 `book.tar.gz`。
+
+源码按语言存放，每个语言目录都有自己的样式、Logo 和图标。默认语言的首页、文章和资源发布到站点根路径，其他语言使用各自的目录。修改默认语言后，发布时会切换公开路径，已发布文章的网址可能变化。

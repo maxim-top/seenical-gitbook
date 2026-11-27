@@ -1,7 +1,7 @@
-# Product documentation
+# Seenical GitBook
 
-Welcome to the product documentation. Check back for product overviews, how-to guides, and answers to common questions.
+Seenical GitBook is the Seenical site template for publishing product documentation, guides, and frequently asked questions.
 
 ## Quick start
 
-As pages are published, you can browse them by topic in the sidebar. If you’re new to the product, start with the getting started guide.
+Sign in to [Seenical](https://seenical.ai), choose a product, and create a hosted site under Sites. Link a writing plan to the site, then generate and publish articles.

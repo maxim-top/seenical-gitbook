@@ -23,6 +23,7 @@
         "-lunr",
         "-search",
         "advanced-emoji@^0.2.1",
+        "versions-select@^0.1.1",
         "expandable-chapters-small@^0.1.7",
         "terminal@^0.3.2",
         "code@^0.1.0",
@@ -79,6 +80,10 @@
             "copyButtons": true,
             "fade": false,
             "style": "flat"
+        },
+        "versions": {
+            "type": "languages",
+            "options": []
         },
         "sharing": {
             "douban": true,
