@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import sys
 import unittest
@@ -9,6 +10,32 @@ from language_layout import HtmlLinks, finalize, publish_build, rewrite_url
 
 
 class LanguageLayoutTest(unittest.TestCase):
+    def test_build_from_combined_and_legacy_layouts(self):
+        template = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            manifest = json.loads((template / 'seenical.json').read_text())
+            manifest['languages']['en'] = {'source_dir': 'en', 'public_path': '/en/'}
+            (site / 'book.json').write_text('{"plugins": []}')
+            for code in manifest['languages']:
+                source = site / '_book' / code
+                source.mkdir(parents=True)
+                (source / 'index.html').write_text(f'<html>{code}</html>')
+                (source / 'article.html').write_text(f'<html>{code} article</html>')
+            (site / 'seenical.json').write_text(json.dumps(manifest))
+            def build():
+                subprocess.run([sys.executable, str(template / 'scripts/language_layout.py')],
+                               cwd=site, check=True, capture_output=True)
+                output = site / '.build/_book'
+                return {str(p.relative_to(output)): p.read_bytes() for p in output.rglob('*') if p.is_file()}
+            combined = build()
+            self.assertIn(b'zh-hans article', combined['article.html'])
+            self.assertIn(b'en article', combined['en/article.html'])
+            legacy = {key: manifest[key] for key in ('languages', 'default_language', 'legacy_root_language')}
+            (site / 'site-layout.json').write_text(json.dumps({**legacy, 'version': 2}))
+            (site / 'seenical.json').write_text('{"template":"seenical","repository_version":1}')
+            self.assertEqual(combined, build())
+
     def test_shared_assets_move_relative_to_published_page(self):
         self.assertEqual('../../gitbook/app.js', rewrite_url(
             '../../../gitbook/app.js', 'zh-hans/articles/section/demo.html',
