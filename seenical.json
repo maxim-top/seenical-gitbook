@@ -1,7 +1,7 @@
 {
     "template": "seenical",
     "repository_version": 1,
-    "patch_level": 1,
+    "patch_level": 2,
     "default_language": "zh-hans",
     "languages": {
         "zh-hans": {
