@@ -16,14 +16,21 @@ jobs:
   build:
     if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'seenical-language-upgrade-'))
     runs-on: ubuntu-latest
-    outputs:
-      deployment_id: ${{ steps.deploy.outputs.deployment_id }}
-      release_tag: ${{ steps.deploy.outputs.release_tag }}
     concurrency:
       group: build-lock-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
 
     steps:
+    - name: Register site build
+      if: github.event_name == 'push'
+      continue-on-error: true
+      run: |
+        jq -n --arg repo "$GITHUB_REPOSITORY" --argjson run "$GITHUB_RUN_ID" \
+          '{repository:$repo,run_id:$run}' > "$RUNNER_TEMP/site-build.json"
+        curl --fail --silent --show-error --connect-timeout 5 --max-time 20 \
+          --retry 2 -H 'Content-Type: application/json' --data-binary @"$RUNNER_TEMP/site-build.json" \
+          'https://connector.lanyingim.com/grow_ai/site_build'
+
     - name: Checkout code
       uses: actions/checkout@v4
       with:
@@ -112,7 +119,6 @@ jobs:
         commit: ${{ env.COMMIT_HASH }}
 
     - name: Request site deployment
-      id: deploy
       if: github.event_name == 'push'
       run: |
         payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg tag "$NEW_TAG" \
@@ -129,48 +135,23 @@ jobs:
           jq -r '.message // "Unexpected Connector response"' <<< "$reply" >&2
           exit 1
         fi
-        if ! deployment_id=$(jq -er '.data.deployment_id | strings | select(test("^[0-9a-f]{32}$"))' <<< "$reply"); then
+        if ! jq -e '.data.deployment_id | strings | test("^[0-9a-f]{32}$")' <<< "$reply" >/dev/null; then
           echo "::error::Deployment accepted for $NEW_TAG, but status tracking is unavailable. Check the site before submitting again."
           exit 1
         fi
-        echo "deployment_id=$deployment_id" >> "$GITHUB_OUTPUT"
-        echo "release_tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
+        echo "部署请求已提交"
+        echo "部署请求已提交" >> "$GITHUB_STEP_SUMMARY"
 
-  wait_for_deployment:
+  report_incomplete_build:
     needs: build
-    if: github.event_name == 'push'
+    if: always() && github.event_name == 'push' && (needs.build.result == 'failure' || needs.build.result == 'cancelled')
     runs-on: ubuntu-latest
     steps:
-    - name: Wait for site deployment
-      timeout-minutes: 350
-      env:
-        DEPLOYMENT_ID: ${{ needs.build.outputs.deployment_id }}
-        NEW_TAG: ${{ needs.build.outputs.release_tag }}
+    - name: Notify Connector to check the build result
+      continue-on-error: true
       run: |
-        echo "Waiting for deployment $DEPLOYMENT_ID ($NEW_TAG)"
-        failures=0
-        while (( SECONDS < 20900 )); do
-          file="$RUNNER_TEMP/deployment-status.json"
-          http=$(curl --silent --show-error --connect-timeout 5 --max-time 10 -o "$file" -w '%{http_code}' \
-            "https://connector.lanyingim.com/grow_ai/deployment_status/$DEPLOYMENT_ID") || http=000
-          if [[ "$http" == 404 ]]; then
-            echo "::error::Connector no longer recognizes deployment receipt $DEPLOYMENT_ID. Check the site deployment history."
-            exit 1
-          fi
-          if [[ "$http" == 200 ]] &&
-              state=$(jq -er 'select(.code == 200) | .data.status | select(. == "pending" or . == "succeeded" or . == "failed")' "$file"); then
-            case "$state" in
-              succeeded) echo "Site deployed: $NEW_TAG"; exit 0 ;;
-              failed) echo "::error::Deployment $DEPLOYMENT_ID failed for $NEW_TAG."; exit 1 ;;
-            esac
-            failures=0
-          else
-            failures=$((failures + 1))
-            if (( failures == 3 )); then
-              echo "::warning::Status is temporarily unavailable. Continuing to check the same deployment."
-            fi
-          fi
-          sleep 20
-        done
-        echo "::error::Timed out waiting for deployment $DEPLOYMENT_ID. Check the site before submitting again."
-        exit 1
+        jq -n --arg repo "$GITHUB_REPOSITORY" --argjson run "$GITHUB_RUN_ID" \
+          '{repository:$repo,run_id:$run}' > "$RUNNER_TEMP/site-build.json"
+        curl --fail --silent --show-error --connect-timeout 5 --max-time 20 \
+          --retry 2 -H 'Content-Type: application/json' --data-binary @"$RUNNER_TEMP/site-build.json" \
+          'https://connector.lanyingim.com/grow_ai/site_build'
