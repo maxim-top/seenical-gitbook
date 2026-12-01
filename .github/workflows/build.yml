@@ -16,6 +16,9 @@ jobs:
   build:
     if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'seenical-language-upgrade-'))
     runs-on: ubuntu-latest
+    outputs:
+      deployment_id: ${{ steps.deploy.outputs.deployment_id }}
+      release_tag: ${{ steps.deploy.outputs.release_tag }}
     concurrency:
       group: build-lock-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
@@ -131,19 +134,31 @@ jobs:
           exit 1
         fi
         echo "deployment_id=$deployment_id" >> "$GITHUB_OUTPUT"
+        echo "release_tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
 
+  wait_for_deployment:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
     - name: Wait for site deployment
-      if: github.event_name == 'push'
-      timeout-minutes: 16
+      timeout-minutes: 350
       env:
-        DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment_id }}
+        DEPLOYMENT_ID: ${{ needs.build.outputs.deployment_id }}
+        NEW_TAG: ${{ needs.build.outputs.release_tag }}
       run: |
         echo "Waiting for deployment $DEPLOYMENT_ID ($NEW_TAG)"
         failures=0
-        while (( SECONDS < 900 )); do
-          if reply=$(curl --fail --silent --show-error --connect-timeout 5 --max-time 10 \
-              "https://connector.lanyingim.com/grow_ai/deployment_status/$DEPLOYMENT_ID") &&
-              state=$(jq -er 'select(.code == 200) | .data.status | select(. == "pending" or . == "succeeded" or . == "failed")' <<< "$reply"); then
+        while (( SECONDS < 20900 )); do
+          file="$RUNNER_TEMP/deployment-status.json"
+          http=$(curl --silent --show-error --connect-timeout 5 --max-time 10 -o "$file" -w '%{http_code}' \
+            "https://connector.lanyingim.com/grow_ai/deployment_status/$DEPLOYMENT_ID") || http=000
+          if [[ "$http" == 404 ]]; then
+            echo "::error::Connector no longer recognizes deployment receipt $DEPLOYMENT_ID. Check the site deployment history."
+            exit 1
+          fi
+          if [[ "$http" == 200 ]] &&
+              state=$(jq -er 'select(.code == 200) | .data.status | select(. == "pending" or . == "succeeded" or . == "failed")' "$file"); then
             case "$state" in
               succeeded) echo "Site deployed: $NEW_TAG"; exit 0 ;;
               failed) echo "::error::Deployment $DEPLOYMENT_ID failed for $NEW_TAG."; exit 1 ;;
@@ -151,9 +166,8 @@ jobs:
             failures=0
           else
             failures=$((failures + 1))
-            if (( failures >= 3 )); then
-              echo "::error::Could not confirm deployment $DEPLOYMENT_ID after 3 status checks. Check the site before submitting again."
-              exit 1
+            if (( failures == 3 )); then
+              echo "::warning::Status is temporarily unavailable. Continuing to check the same deployment."
             fi
           fi
           sleep 20
