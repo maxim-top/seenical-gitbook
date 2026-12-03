@@ -22,7 +22,7 @@ jobs:
 
     steps:
     - name: Register site build
-      if: github.event_name == 'push'
+      if: github.event_name == 'push' && github.repository != 'maxim-top/seenical-gitbook'
       continue-on-error: true
       run: |
         jq -n --arg repo "$GITHUB_REPOSITORY" --argjson run "$GITHUB_RUN_ID" \
@@ -119,7 +119,7 @@ jobs:
         commit: ${{ env.COMMIT_HASH }}
 
     - name: Request site deployment
-      if: github.event_name == 'push'
+      if: github.event_name == 'push' && github.repository != 'maxim-top/seenical-gitbook'
       run: |
         payload=$(jq -n --arg repo "$GITHUB_REPOSITORY" --arg tag "$NEW_TAG" \
           '{status:"ok", repository:$repo, release:$tag, return_deployment_id:true}')
@@ -144,7 +144,7 @@ jobs:
 
   report_incomplete_build:
     needs: build
-    if: always() && github.event_name == 'push' && (needs.build.result == 'failure' || needs.build.result == 'cancelled')
+    if: always() && github.event_name == 'push' && github.repository != 'maxim-top/seenical-gitbook' && (needs.build.result == 'failure' || needs.build.result == 'cancelled')
     runs-on: ubuntu-latest
     steps:
     - name: Notify Connector to check the build result
