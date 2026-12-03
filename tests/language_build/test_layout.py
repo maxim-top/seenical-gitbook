@@ -6,6 +6,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+from build_languages import prepare_sources
 from language_layout import HtmlLinks, finalize, publish_build, rewrite_url
 
 
@@ -242,8 +243,8 @@ class LanguageLayoutTest(unittest.TestCase):
             source = self.source(root)
             destination = root / '.build/_book'
             publish_build(source, destination, 'zh-hans', 'https://fixture.invalid/', None)
-            (source / 'asset.txt').write_text('shared')
-            (source / 'zh-hans/asset.txt').write_text('language-specific')
+            (source / 'article.html').write_text('shared')
+            (source / 'zh-hans/article.html').write_text('language-specific')
             with self.assertRaisesRegex(ValueError, 'collision'):
                 publish_build(source, destination, 'zh-hans', 'https://fixture.invalid/', None)
             self.assertEqual('<h1>Chinese homepage</h1>', (destination / 'index.html').read_text())
@@ -269,9 +270,105 @@ class LanguageLayoutTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = self.source(root)
-            (source / 'asset.txt').write_text('shared')
-            (source / 'zh-hans/asset.txt').write_text('language-specific')
+            (source / 'article.html').write_text('shared')
+            (source / 'zh-hans/article.html').write_text('language-specific')
             with self.assertRaisesRegex(ValueError, 'collision'):
+                finalize(source, root / 'site', 'zh-hans', 'https://fixture.invalid/')
+            self.assertFalse((root / 'site').exists())
+
+    def test_static_files_follow_the_language_published_at_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            (source / 'en').mkdir()
+            (source / 'en/index.html').write_text('English')
+            # These names put the root file on opposite sides of the locale in traversal order.
+            assets = ['assets/styles.css', 'images/hero.svg', 'downloads/guide.pdf', 'z/fonts/site.woff2']
+            for scope in ('', 'en', 'zh-hans'):
+                for name in assets:
+                    target = source / scope / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(scope or 'shared')
+            (source / 'downloads/index.html').write_text('Download guide')
+            for index, language in enumerate(('en', 'zh-hans', 'en')):
+                output = root / str(index)
+                other = 'en' if language == 'zh-hans' else 'zh-hans'
+                layout = {'legacy_root_language': language, 'languages': {language: {}, other: {}}}
+                finalize(source, output, language, 'https://fixture.invalid/', layout=layout, preview=index == 1)
+                self.assertIn('Download guide', (output / 'downloads/index.html').read_text())
+                for name in assets:
+                    self.assertEqual(language, (output / name).read_text())
+                    self.assertEqual(other, (output / other / name).read_text())
+                    self.assertEqual('shared', (source / name).read_text())
+            (source / 'en/images/hero.svg').unlink()
+            finalize(source, root / 'fallback', 'en', 'https://fixture.invalid/', layout=layout)
+            self.assertEqual('shared', (root / 'fallback/images/hero.svg').read_text())
+
+    def test_prefixed_language_reads_shared_assets_through_its_relative_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            files = {
+                'en/wiki/guide.html': '<img src="../images/banner.svg?v=1#top">',
+                'en/index.html': 'English',
+                'images/banner.svg': 'shared v1',
+                'zh-hans/images/banner.svg': 'Chinese override',
+                'styles/theme.css': 'p{background:url(../images/banner.svg)}',
+                'downloads/index.html': 'Root article',
+                'downloads/guide.pdf': 'shared download',
+            }
+            for name, text in files.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            for index, language in enumerate(('zh-hans', 'en')):
+                output = root / str(index)
+                layout = {'legacy_root_language': language, 'languages': {'en': {}, 'zh-hans': {}}}
+                if language == 'en':
+                    (source / 'images/banner.svg').write_text('shared v2')
+                config = {'languages': {code: {'source_dir': code} for code in layout['languages']}}
+                (source / 'seenical.json').write_text(json.dumps(config))
+                staging = root / ('stage' + str(index))
+                staging.mkdir()
+                book = staging / 'book'
+                prepare_sources(source, book)
+                finalize(book, output, language, 'https://fixture.invalid/', layout=layout)
+                english = output / 'en' if language == 'zh-hans' else output
+                page = english / 'wiki/guide.html'
+                self.assertIn('../images/banner.svg?v=1#top', page.read_text())
+                self.assertEqual('shared v' + str(index + 1), (page.parent / '../images/banner.svg').read_text())
+                self.assertEqual(files['styles/theme.css'], (english / 'styles/theme.css').read_text())
+                self.assertEqual('shared download', (english / 'downloads/guide.pdf').read_text())
+                self.assertFalse((source / 'en/images/banner.svg').exists())
+                other = 'en' if language == 'zh-hans' else 'zh-hans'
+                self.assertFalse((output / other / 'downloads/index.html').exists())
+
+    def test_legacy_import_keeps_custom_rules_and_respects_shared_file_exclusions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            (source / 'seenical.json').write_text(json.dumps({'languages': {'en': {'source_dir': 'en'}}}))
+            sheet = Path('assets/styles/website.css')
+            wrapper = '@import url("../../../assets/styles/website.css");\nh1 { color: red; }'
+            for path, css in ((source / sheet, 'body { color: blue; }'), (source / 'en' / sheet, wrapper)):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(css)
+            for stage, expected in (('public', 'body { color: blue; }\nh1 { color: red; }'), ('ignored', wrapper)):
+                if stage == 'ignored':
+                    (source / '.bookignore').write_text('/assets/styles/website.css\n')
+                book = root / stage / 'book'
+                prepare_sources(source, book)
+                self.assertEqual(expected, (book / 'en' / sheet).read_text())
+                self.assertEqual(wrapper, (source / 'en' / sheet).read_text())
+
+    def test_file_cannot_shadow_a_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = self.source(root)
+            (source / 'images').write_text('file')
+            (source / 'zh-hans/images').mkdir()
+            (source / 'zh-hans/images/hero.svg').write_text('image')
+            with self.assertRaisesRegex(ValueError, 'file/directory collision'):
                 finalize(source, root / 'site', 'zh-hans', 'https://fixture.invalid/')
             self.assertFalse((root / 'site').exists())
 
